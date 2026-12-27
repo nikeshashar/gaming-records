@@ -369,6 +369,7 @@
   }
   .score-chip.winner .pts { color: var(--amber); }
   .score-chip.bust .pts { color: var(--red); }
+  .score-chip.done .pts { color: var(--amber); }
   .match .icon-btn {
     background: transparent; border: none;
     color: var(--chalk-faint); font-size: 0.95rem; padding: 4px 8px; border-radius: 4px;
@@ -403,6 +404,7 @@
   }
   .round-detail tr.totals td.win { color: var(--amber); }
   .round-detail tr.totals td.bust { color: var(--red); }
+  .round-detail tr.totals td.done { color: var(--amber); }
 
   /* ---------- empty states ---------- */
   .empty {
@@ -542,6 +544,7 @@
     text-shadow: 0 0 12px var(--amber-glow);
   }
   .pad tfoot td.bust { color: var(--red); text-shadow: none; }
+  .pad tfoot td.done { color: var(--amber); }
   .pad-actions { display: flex; gap: 10px; margin-top: 10px; }
   /* the pad may break out of the form column, up to full page width, when its columns need it */
   #padEntry .pad-scroll {
@@ -606,6 +609,45 @@
   }
   .bmatrix td.ck { text-align: center; }
   .bmatrix-wrap { border: 1px solid var(--line-soft); border-radius: 4px; background: var(--felt-900); }
+
+  #padHint { margin: -4px 0 10px; }
+
+  /* flip 7: hand scorer sits above the round pad */
+  #flipCalc {
+    display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 10px;
+    margin: 0 0 12px; padding: 10px 12px;
+    border: 1px solid var(--line-soft); border-radius: 4px;
+    background: var(--felt-900);
+  }
+  #flipCalc[hidden] { display: none; }
+  #flipCalc .fc {
+    display: flex; flex-direction: column; gap: 4px;
+    font-family: var(--mono); font-size: 0.56rem; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--chalk-faint);
+  }
+  #flipCalc input[type="number"] {
+    width: 78px; border: 1px solid var(--line); background: var(--felt-800);
+    color: var(--chalk); border-radius: 4px; padding: 7px 8px;
+    font-family: var(--mono); font-size: 0.84rem;
+  }
+  #flipCalc .fc-tog {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-family: var(--mono); font-size: 0.62rem; font-weight: 600;
+    color: var(--chalk-faint); cursor: pointer; user-select: none;
+    padding: 8px 0;
+  }
+  #flipCalc .fc-tog input { accent-color: var(--amber); width: 14px; height: 14px; margin: 0; }
+  #flipCalc .fc-tog:has(input:checked) { color: var(--amber); }
+  #flipCalc .fc-out {
+    margin-left: auto; font-family: var(--mono); font-weight: 700;
+    font-size: 1.05rem; color: var(--amber); padding: 6px 0 4px;
+    text-shadow: 0 0 12px var(--amber-glow);
+  }
+  #flipCalc .fc-out small {
+    display: block; font-size: 0.52rem; letter-spacing: 0.1em;
+    text-transform: uppercase; color: var(--chalk-faint); font-weight: 600;
+    text-shadow: none;
+  }
 
   /* live standings above the score pad */
   #padStandings:not(:empty) { margin-bottom: 18px; }
@@ -849,7 +891,16 @@
     <!-- rounds score pad -->
     <div class="field" id="padEntry" hidden>
       <div id="padStandings"></div>
-      <label>Score pad — one row per round</label>
+      <label id="padLabel">Score pad — one row per round</label>
+      <p class="hint" id="padHint" hidden></p>
+      <div id="flipCalc" hidden>
+        <label class="fc">Numbers<input type="number" id="flipNums" min="0" step="1" inputmode="numeric" placeholder="sum"></label>
+        <label class="fc-tog"><input type="checkbox" id="flipX2"> ×2</label>
+        <label class="fc">Bonus<input type="number" id="flipBonus" min="0" step="1" inputmode="numeric" placeholder="+0"></label>
+        <label class="fc-tog"><input type="checkbox" id="flipF7"> Flip 7</label>
+        <label class="fc-tog"><input type="checkbox" id="flipBust"> Bust</label>
+        <div class="fc-out"><small>Hand</small><span id="flipOut">0</span></div>
+      </div>
       <div class="pad-scroll"><table class="pad" id="padTable"></table></div>
       <div class="pad-actions">
         <button type="button" class="btn btn-ghost btn-sm" id="addRoundBtn">+ Add round</button>
@@ -996,6 +1047,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       { name: "Phase 10", emoji: "🔟", direction: "low", mode: "rounds", target: null, phases: 10 },
       { name: "Qwirkle", emoji: "🟪", direction: "high", mode: "rounds", target: null, highlight: 12 },
       { name: "Barbu", emoji: "♥️", direction: "high", mode: "barbu", target: null },
+      { name: "Flip7", emoji: "7️⃣", direction: "high", mode: "flip7", target: 200 },
     ].forEach((t) => {
       if (!have.has(t.name.toLowerCase())) {
         state.games.push({ id: uid(), updatedAt: Date.now(), ...t });
@@ -1084,7 +1136,36 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
 
   const phaseCounts = (m) => m.players.map((_, i) => (m.phased || []).reduce((s, r) => s + (r[i] ? 1 : 0), 0));
 
+  // Flip 7: race to 200. Score a hand as numbers, then ×2, then +bonus, then +15
+  // for seven unique number cards. A bust is 0. Highest total wins.
+  const FLIP7_TARGET = 200;
+  const flip7Target = (game) => (game && game.target != null ? game.target : FLIP7_TARGET);
+  const flip7Complete = (m, game) => {
+    if (!m || !m.rounds) return false;
+    const target = flip7Target(game);
+    return matchEntries(m).some((e) => e.score >= target);
+  };
+  const flip7Score = ({ bust, nums, x2, bonus, f7 }) => {
+    if (bust) return 0;
+    const n = Number(nums) || 0;
+    const b = Number(bonus) || 0;
+    return (x2 ? n * 2 : n) + b + (f7 ? 15 : 0);
+  };
+  function flip7Lead(gameId) {
+    const counts = new Map();
+    matchesFor(gameId).forEach((m) => {
+      if (!m.phased) return;
+      m.phased.forEach((row) => m.players.forEach((p, i) => {
+        if (row[i]) counts.set(p, (counts.get(p) || 0) + 1);
+      }));
+    });
+    let best = null;
+    counts.forEach((n, player) => { if (!best || n > best.n) best = { player, n }; });
+    return best;
+  }
+
   const winnersOf = (match, game) => {
+    if (game.mode === "flip7" && !flip7Complete(match, game)) return new Set();
     let entries = matchEntries(match);
     // phase games (Phase 10): most phases completed wins; score only breaks ties
     if (game.phases && match.phased) {
@@ -1111,6 +1192,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const game = gameById(gameId);
     const rows = new Map();
     matchesFor(gameId).forEach((m) => {
+      if (game.mode === "flip7" && !flip7Complete(m, game)) return;
       const winners = winnersOf(m, game);
       matchEntries(m).forEach((e) => {
         const r = rows.get(e.player) || { player: e.player, played: 0, wins: 0, best: null };
@@ -1195,16 +1277,16 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     }
 
     const champ = lb[0];
-    const bestRow = lb.reduce((acc, r) => {
+    const bestRow = lb.length ? lb.reduce((acc, r) => {
       if (acc === null) return r;
       return (game.direction === "low" ? r.best < acc.best : r.best > acc.best) ? r : acc;
-    }, null);
-    const bestRound = game.mode === "rounds" ? bestRoundOf(game.id) : null;
+    }, null) : null;
+    const bestRound = game.mode === "rounds" || game.mode === "flip7" ? bestRoundOf(game.id) : null;
+    const flipLead = game.mode === "flip7" ? flip7Lead(game.id) : null;
     const medals = ["🥇", "🥈", "🥉"];
-    const totalWord = game.mode === "rounds" ? "total" : "";
-
-    view.innerHTML = `
-      <div class="fade-in">
+    const totalWord = game.mode === "rounds" || game.mode === "flip7" ? "total" : "";
+    const matchCount = game.mode === "flip7" ? matches.filter((m) => flip7Complete(m, game)).length : matches.length;
+    const standings = champ ? `
         <div class="champ">
           <span class="cup">👑</span>
           <div>
@@ -1214,12 +1296,14 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         </div>
 
         <div class="tiles">
-          <div class="tile"><div class="k">Matches</div><div class="v">${matches.length}</div></div>
+          <div class="tile"><div class="k">Matches</div><div class="v">${matchCount}</div></div>
           <div class="tile"><div class="k">Players</div><div class="v">${lb.length}</div></div>
           <div class="tile"><div class="k">Best ${totalWord} ${game.direction === "low" ? "(lowest)" : "(highest)"}</div>
             <div class="v small">${fmtScore(bestRow.best)} · ${esc(bestRow.player)}</div></div>
           ${bestRound ? `<div class="tile"><div class="k">Best round</div>
             <div class="v small">${fmtScore(bestRound.score)} · ${esc(bestRound.player)}</div></div>` : ""}
+          ${flipLead ? `<div class="tile"><div class="k">Flip 7s</div>
+            <div class="v small">${flipLead.n} · ${esc(flipLead.player)}</div></div>` : ""}
           <div class="tile"><div class="k">Last played</div><div class="v small">${fmtDate(matches[0].date)}</div></div>
         </div>
 
@@ -1245,7 +1329,18 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
               </tbody>
             </table>
           </div>
-        </div>
+        </div>` : `
+        <div class="champ">
+          <span class="cup">${esc(game.emoji || "🎲")}</span>
+          <div>
+            <div class="who">${esc(game.name)} is underway</div>
+            <div class="why">${game.mode === "flip7" ? `A round that finishes at ${flip7Target(game)}+ sets the standings` : "Log a finished match to set the standings"}</div>
+          </div>
+        </div>`;
+
+    view.innerHTML = `
+      <div class="fade-in">
+        ${standings}
 
         <div class="panel">
           <div class="panel-head">
@@ -1286,6 +1381,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       const n = counts[pidx.get(player)];
       return ` <span class="pbadge${n >= game.phases ? " done" : ""}">P${n}</span>`;
     };
+    const flipDone = game.mode === "flip7" && flip7Complete(m, game);
     const roundsBtn = m.rounds
       ? `<button class="exp" data-exp="${m.id}">▸ ${m.rounds.length} round${m.rounds.length === 1 ? "" : "s"}</button>`
       : "";
@@ -1314,10 +1410,11 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
             <thead><tr><th class="rn">Rnd</th>${m.players.map((p) => `<th>${esc(p)}</th>`).join("")}</tr></thead>
             <tbody>
               ${m.rounds.map((r, ri) => `
-                <tr><td class="rn">${ri + 1}</td>${m.players.map((_, pi) => `<td class="${game.highlight != null && r[pi] >= game.highlight ? "hot" : ""}">${fmtScore(r[pi])}${counts && m.phased[ri]?.[pi] ? '<span class="pcheck"> ✓</span>' : ""}</td>`).join("")}</tr>`).join("")}
+                <tr><td class="rn">${ri + 1}</td>${m.players.map((_, pi) => `<td class="${(game.highlight != null && r[pi] >= game.highlight) || (game.mode === "flip7" && m.phased?.[ri]?.[pi]) ? "hot" : ""}">${fmtScore(r[pi])}${counts && m.phased[ri]?.[pi] ? '<span class="pcheck"> ✓</span>' : ""}${game.mode === "flip7" && m.phased?.[ri]?.[pi] ? '<span class="pcheck"> 7</span>' : ""}</td>`).join("")}</tr>`).join("")}
               <tr class="totals"><td class="rn">Σ</td>${entries.map((e) => `
-                <td class="${winners.has(e.player) ? "win" : ""} ${isBust(game, e.score) ? "bust" : ""}">${fmtScore(e.score)}</td>`).join("")}</tr>
+                <td class="${winners.has(e.player) ? "win" : ""} ${isBust(game, e.score) ? "bust" : ""} ${game.mode === "flip7" && e.score >= flip7Target(game) ? "done" : ""}">${fmtScore(e.score)}</td>`).join("")}</tr>
               ${counts ? `<tr class="totals"><td class="rn">Ph</td>${counts.map((c) => `<td>P${c}</td>`).join("")}</tr>` : ""}
+              ${game.mode === "flip7" && m.phased ? `<tr class="totals"><td class="rn">F7</td>${phaseCounts(m).map((c) => `<td>${c}</td>`).join("")}</tr>` : ""}
             </tbody>
           </table>
         </div>
@@ -1327,13 +1424,14 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         <span class="date">${fmtDate(m.date)}</span>
         <span class="scores">
           ${entries.map((e) => `
-            <span class="score-chip ${winners.has(e.player) ? "winner" : ""} ${isBust(game, e.score) ? "bust" : ""}">
+            <span class="score-chip ${winners.has(e.player) ? "winner" : ""} ${isBust(game, e.score) ? "bust" : ""} ${game.mode === "flip7" && e.score >= flip7Target(game) ? "done" : ""}">
               ${winners.has(e.player) ? "🏆 " : ""}${esc(e.player)}${pbadge(e.player)} <span class="pts">${fmtScore(e.score)}</span>
             </span>`).join("")}
         </span>
         ${roundsBtn}
         <button class="icon-btn" data-edit="${m.id}" title="Edit match">✎</button>
         <button class="icon-btn del" data-del="${m.id}" title="Delete match">✕</button>
+        ${game.mode === "flip7" && m.rounds && !flipDone ? `<span class="note">In progress · nobody at ${flip7Target(game)} yet</span>` : ""}
         ${m.note ? `<span class="note">“${esc(m.note)}”</span>` : ""}
         ${detail}
       </div>`;
@@ -1411,10 +1509,14 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   const matchDialog = $("#matchDialog");
   const entryRows = $("#entryRows");
   const MAX_PLAYERS = 12;
+  const FLIP7_MAX_PLAYERS = 18;
   let editingId = null;
 
+  const padMaxPlayers = () => (pad.mode === "flip7" ? FLIP7_MAX_PLAYERS : MAX_PLAYERS);
+  const padMinPlayers = () => (pad.mode === "flip7" ? 3 : 2);
+
   const syncAddPlayerBtns = () => {
-    $("#addPlayerBtn").disabled = pad.players.length >= MAX_PLAYERS;
+    $("#addPlayerBtn").disabled = pad.players.length >= padMaxPlayers();
     $("#addEntryBtn").disabled = entryRows.children.length >= MAX_PLAYERS;
   };
 
@@ -1444,13 +1546,14 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     if (pad.mode === "barbu") { renderBarbuPad(); return; }
     const game = gameById($("#matchGame").value);
     const phases = !!(game && game.phases);
+    const flip7 = pad.mode === "flip7";
     padTable.innerHTML = `
       <thead><tr>
         <th class="corner">Rnd</th>
         ${pad.players.map((p, i) => `
           <th class="pcol"><span class="colhead">
             <input type="text" placeholder="Player" list="playerList" data-p="${i}" value="${esc(p)}">
-            ${pad.players.length > 2 ? `<button type="button" class="rm-col" data-rmcol="${i}" title="Remove player">✕</button>` : ""}
+            ${pad.players.length > padMinPlayers() ? `<button type="button" class="rm-col" data-rmcol="${i}" title="Remove player">✕</button>` : ""}
           </span></th>`).join("")}
       </tr></thead>
       <tbody>
@@ -1460,6 +1563,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
             ${pad.players.map((_, pi) => `<td><span class="cell">
               <input type="number" step="any" inputmode="numeric" data-r="${ri}" data-c="${pi}" value="${esc(r[pi] ?? "")}">
               ${phases ? `<label class="ph" title="Completed their phase this round"><input type="checkbox" data-pr="${ri}" data-pc="${pi}" ${pad.phased[ri]?.[pi] ? "checked" : ""}>P</label>` : ""}
+              ${flip7 ? `<label class="ph" title="Flipped 7 unique number cards"><input type="checkbox" data-pr="${ri}" data-pc="${pi}" ${pad.phased[ri]?.[pi] ? "checked" : ""}>7</label>` : ""}
             </span></td>`).join("")}
           </tr>`).join("")}
       </tbody>
@@ -1478,13 +1582,17 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       const cell = padTable.querySelector(`[data-tot="${pi}"]`);
       if (!cell) return;
       const pCount = pad.phased.reduce((s, r) => s + (r[pi] ? 1 : 0), 0);
-      cell.textContent = fmtScore(total) + (game && game.phases ? ` · P${pCount}` : "");
+      cell.textContent = fmtScore(total)
+        + (game && game.phases ? ` · P${pCount}` : "")
+        + (pad.mode === "flip7" ? ` · ${pCount}×7` : "");
       cell.classList.toggle("bust", !!game && isBust(game, total));
+      cell.classList.toggle("done", pad.mode === "flip7" && total >= flip7Target(game));
     });
-    // light up big rounds (e.g. a 12+ Qwirkle)
+    // light up big rounds (e.g. a 12+ Qwirkle) and Flip 7 hands
     const hot = game && game.highlight != null ? game.highlight : null;
     padTable.querySelectorAll("tbody input[type=number]").forEach((inp) => {
-      inp.classList.toggle("hot", hot !== null && inp.value !== "" && Number(inp.value) >= hot);
+      const f7 = pad.mode === "flip7" && pad.phased[Number(inp.dataset.r)]?.[Number(inp.dataset.c)];
+      inp.classList.toggle("hot", f7 || (hot !== null && inp.value !== "" && Number(inp.value) >= hot));
     });
     renderStandings();
   }
@@ -1659,7 +1767,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     if (firstNew) firstNew.focus();
   });
   $("#addPlayerBtn").addEventListener("click", () => {
-    if (pad.players.length >= MAX_PLAYERS) return;
+    if (pad.players.length >= padMaxPlayers()) return;
     pad.players.push("");
     pad.rounds.forEach((r) => r.push(""));
     pad.phased.forEach((r) => r.push(false));
@@ -1672,7 +1780,33 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     $("#singleEntry").hidden = usesPad;
     $("#padEntry").hidden = !usesPad;
     $("#addPlayerBtn").style.display = game.mode === "barbu" ? "none" : ""; // Barbu is fixed at 4
+    $("#padLabel").textContent = game.mode === "flip7"
+      ? `Score pad — one row per round, first to ${flip7Target(game)}`
+      : "Score pad — one row per round";
+    const hint = $("#padHint");
+    const calc = $("#flipCalc");
+    calc.hidden = game.mode !== "flip7";
+    hint.hidden = game.mode !== "flip7";
+    hint.textContent = "Add number cards, then ×2, then +2 to +10, then +15 for Flip 7. A bust scores 0. Tick 7 when someone flipped seven unique numbers. Highest total at 200+ wins; a tie plays another round.";
+    if (game.mode === "flip7") updateFlipCalc();
   }
+
+  function updateFlipCalc() {
+    const out = $("#flipOut");
+    if (!out) return;
+    out.textContent = fmtScore(flip7Score({
+      bust: $("#flipBust").checked,
+      nums: $("#flipNums").value,
+      x2: $("#flipX2").checked,
+      bonus: $("#flipBonus").value,
+      f7: $("#flipF7").checked,
+    }));
+  }
+  ["flipNums", "flipBonus", "flipX2", "flipF7", "flipBust"].forEach((id) => {
+    const el = $("#" + id);
+    el.addEventListener("input", updateFlipCalc);
+    el.addEventListener("change", updateFlipCalc);
+  });
 
   function initEntryArea(game, match = null) {
     if (game.mode === "barbu") {
@@ -1688,18 +1822,20 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         pad = { mode: "barbu", players, brounds: [{ dealer: 0, declarer: 0, contract: "", scores: ["", "", "", ""] }] };
       }
       renderPad();
-    } else if (game.mode === "rounds") {
+    } else if (game.mode === "rounds" || game.mode === "flip7") {
+      const mode = game.mode === "flip7" ? "flip7" : "rounds";
       if (match) {
         pad = {
-          mode: "rounds",
+          mode,
           players: [...match.players],
           rounds: match.rounds.map((r) => [...r]),
           phased: match.phased ? match.phased.map((r) => [...r]) : match.rounds.map((r) => r.map(() => false)),
         };
       } else {
         const recent = matchesFor(game.id).find((m) => m.rounds && !m.barbu);
-        const players = recent ? [...recent.players] : ["", "", "", ""];
-        pad = { mode: "rounds", players, rounds: [players.map(() => "")], phased: [players.map(() => false)] };
+        const fallback = mode === "flip7" ? ["", "", ""] : ["", "", "", ""];
+        const players = recent ? [...recent.players] : fallback;
+        pad = { mode, players, rounds: [players.map(() => "")], phased: [players.map(() => false)] };
       }
       renderPad();
     } else {
@@ -1785,7 +1921,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         rounds: pad.brounds.map((r) => r.scores.map(Number)),
         barbu: pad.brounds.map((r) => ({ dealer: r.dealer, declarer: r.declarer, contract: r.contract })),
       };
-    } else if (game.mode === "rounds") {
+    } else if (game.mode === "rounds" || game.mode === "flip7") {
       // ignore columns that are completely unused (no name, no scores)
       const keep = pad.players.map((p, i) =>
         p.trim() !== "" || pad.rounds.some((r) => String(r[i] ?? "").trim() !== ""));
@@ -1798,7 +1934,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         if (seen.has(p.toLowerCase())) return fail(e, `"${p}" appears twice.`);
         seen.add(p.toLowerCase());
       }
-      if (players.length < 2) return fail(e, "Add at least two players.");
+      const minPlayers = game.mode === "flip7" ? 3 : 2;
+      if (players.length < minPlayers) return fail(e, game.mode === "flip7" ? "Flip7 needs at least three players." : "Add at least two players.");
       if (usedRounds.length < 1) return fail(e, "Add at least one round.");
       const rounds = [];
       for (let ri = 0; ri < usedRounds.length; ri++) {
@@ -1806,12 +1943,31 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         for (let pi = 0; pi < players.length; pi++) {
           const v = String(usedRounds[ri][pi]).trim();
           if (v === "" || isNaN(Number(v))) return fail(e, `Round ${ri + 1}: every player needs a numeric score.`);
-          row.push(Number(v));
+          const n = Number(v);
+          if (game.mode === "flip7" && n < 0) return fail(e, `Round ${ri + 1}: Flip7 scores cannot be negative.`);
+          row.push(n);
         }
         rounds.push(row);
       }
+      if (game.mode === "flip7") {
+        const totals = players.map((_, pi) => rounds.reduce((s, r) => s + r[pi], 0));
+        const target = flip7Target(game);
+        const best = Math.max(...totals);
+        const leaders = totals.filter((t) => t === best).length;
+        if (best < target) {
+          if (!confirm(`Nobody has reached ${target} yet. Save this as an in-progress game?`)) {
+            e.preventDefault();
+            return;
+          }
+        } else if (leaders > 1) {
+          if (!confirm(`The lead is tied at ${fmtScore(best)}. Official rules keep playing until one player is ahead. Save anyway?`)) {
+            e.preventDefault();
+            return;
+          }
+        }
+      }
       matchData = { gameId: game.id, players, rounds };
-      if (game.phases) matchData.phased = usedPhased;
+      if (game.phases || game.mode === "flip7") matchData.phased = usedPhased;
     } else {
       const entries = [];
       const seen = new Set();
@@ -1916,6 +2072,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const game = gameById($("#matchGame").value);
     if (game && game.mode !== "single" && e.target.tagName === "INPUT") {
       e.preventDefault();
+      if (e.target.closest("#flipCalc")) return;
       if (pad.mode === "barbu") {
         const last = pad.brounds[pad.brounds.length - 1];
         if (last && !last.contract && last.scores.every((v) => String(v).trim() === "")) {
