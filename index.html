@@ -718,6 +718,13 @@
   ol.sync-copy { padding-left: 20px; }
   ol.sync-copy li { margin-bottom: 6px; }
 
+  /* a button that reads as an inline text link */
+  .link-btn {
+    background: none; border: none; padding: 6px 2px; margin: -6px -2px;
+    font: inherit; font-weight: 700; color: var(--amber); cursor: pointer;
+    text-decoration: underline; text-underline-offset: 3px;
+  }
+
   .fade-in { animation: fadeUp 0.3s ease both; }
   @keyframes fadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
   /* orchestrated load: stagger the main view's sections */
@@ -1311,8 +1318,9 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
           <div class="panel-head">
             <div class="panel-title">${esc(game.emoji || "🎲")} ${esc(game.name)}</div>
           </div>
-          <div class="empty-sub">No matches yet — hit <strong style="color: var(--amber)">+ Log Match</strong> after your next game of ${esc(game.name)}.</div>
+          <div class="empty-sub">No matches yet — hit <button type="button" class="link-btn" id="emptyLogBtn">+ Log Match</button> after your next game of ${esc(game.name)}.</div>
         </div>`;
+      $("#emptyLogBtn").addEventListener("click", () => openMatchDialog());
       return;
     }
 
