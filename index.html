@@ -610,6 +610,18 @@
   .bmatrix td.ck { text-align: center; }
   .bmatrix-wrap { border: 1px solid var(--line-soft); border-radius: 4px; background: var(--felt-900); }
 
+  /* five crowns: dealer + first-out columns, position + average rows */
+  .pad td.cwild, .pad td.cdeal, .round-detail td.cwild { font-family: var(--mono); font-size: 0.72rem; text-align: center; white-space: nowrap; color: var(--chalk-faint); }
+  /* up to seven players plus the extra columns: keep the player columns tight */
+  .pad.crowns thead .pcol { min-width: 88px; }
+  .pad.crowns thead .pcol input { width: 84px; flex: 1 1 84px; min-width: 0; padding: 8px 4px; }
+  .pad.crowns tbody input { display: block; width: 80px; margin: 0 auto; }
+  .pad.crowns tfoot td.sig { position: sticky; left: 0; background: var(--felt-900); }
+  .pad td.cdeal { font-family: var(--sans); font-size: 0.85rem; padding: 4px 8px; }
+  .pad tfoot tr.sub td { font-size: 0.72rem; font-weight: 600; padding: 6px; color: var(--chalk-faint); text-shadow: none; border-top: 1px solid var(--line-soft); }
+  .pad tfoot tr.sub td.lead { color: var(--teal); }
+  .pad tfoot tr.sub td.last { color: var(--red); }
+
   #padHint { margin: -4px 0 10px; }
 
   /* flip 7: hand scorer sits above the round pad */
@@ -1048,6 +1060,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       { name: "Qwirkle", emoji: "🟪", direction: "high", mode: "rounds", target: null, highlight: 12 },
       { name: "Barbu", emoji: "♥️", direction: "high", mode: "barbu", target: null },
       { name: "Flip7", emoji: "7️⃣", direction: "high", mode: "flip7", target: 200 },
+      { name: "Five Crowns", emoji: "👑", direction: "low", mode: "crowns", target: null },
     ].forEach((t) => {
       if (!have.has(t.name.toLowerCase())) {
         state.games.push({ id: uid(), updatedAt: Date.now(), ...t });
@@ -1164,8 +1177,35 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     return best;
   }
 
+  // Five Crowns: eleven fixed hands, 3 cards up to 13, and the hand size is also
+  // that round's wild. Lowest total wins. A match stores its first dealer and who
+  // went out first each round: crowns: { dealer, out: [playerIndex | null] }.
+  const CROWNS_ROUNDS = 11;
+  const crownsCards = (ri) => ri + 3;
+  const crownsWild = (ri) => ({ 11: "J", 12: "Q", 13: "K" }[crownsCards(ri)] || String(crownsCards(ri)));
+  const crownsCardsLabel = (ri) => crownsCards(ri) > 10 ? `${crownsCards(ri)} · ${crownsWild(ri)}` : String(crownsCards(ri));
+  // 1-based positions, lowest total first; ties share a position
+  const crownsPositions = (totals) => totals.map((t) => 1 + totals.filter((x) => x < t).length);
+  function crownsOutLead(gameId) {
+    const counts = new Map();
+    matchesFor(gameId).forEach((m) => (m.crowns?.out || []).forEach((i) => {
+      const p = i == null ? null : m.players[i];
+      if (p) counts.set(p, (counts.get(p) || 0) + 1);
+    }));
+    let best = null;
+    counts.forEach((n, player) => { if (!best || n > best.n) best = { player, n }; });
+    return best;
+  }
+
+  // games saved part-way through don't count towards the standings
+  const isFinished = (m, game) => {
+    if (game.mode === "flip7") return flip7Complete(m, game);
+    if (game.mode === "crowns") return !!m.rounds && m.rounds.length >= CROWNS_ROUNDS;
+    return true;
+  };
+
   const winnersOf = (match, game) => {
-    if (game.mode === "flip7" && !flip7Complete(match, game)) return new Set();
+    if (!isFinished(match, game)) return new Set();
     let entries = matchEntries(match);
     // phase games (Phase 10): most phases completed wins; score only breaks ties
     if (game.phases && match.phased) {
@@ -1192,7 +1232,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     const game = gameById(gameId);
     const rows = new Map();
     matchesFor(gameId).forEach((m) => {
-      if (game.mode === "flip7" && !flip7Complete(m, game)) return;
+      if (!isFinished(m, game)) return;
       const winners = winnersOf(m, game);
       matchEntries(m).forEach((e) => {
         const r = rows.get(e.player) || { player: e.player, played: 0, wins: 0, best: null };
@@ -1283,9 +1323,10 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     }, null) : null;
     const bestRound = game.mode === "rounds" || game.mode === "flip7" ? bestRoundOf(game.id) : null;
     const flipLead = game.mode === "flip7" ? flip7Lead(game.id) : null;
+    const outLead = game.mode === "crowns" ? crownsOutLead(game.id) : null;
     const medals = ["🥇", "🥈", "🥉"];
-    const totalWord = game.mode === "rounds" || game.mode === "flip7" ? "total" : "";
-    const matchCount = game.mode === "flip7" ? matches.filter((m) => flip7Complete(m, game)).length : matches.length;
+    const totalWord = game.mode === "rounds" || game.mode === "flip7" || game.mode === "crowns" ? "total" : "";
+    const matchCount = matches.filter((m) => isFinished(m, game)).length;
     const standings = champ ? `
         <div class="champ">
           <span class="cup">👑</span>
@@ -1304,6 +1345,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
             <div class="v small">${fmtScore(bestRound.score)} · ${esc(bestRound.player)}</div></div>` : ""}
           ${flipLead ? `<div class="tile"><div class="k">Flip 7s</div>
             <div class="v small">${flipLead.n} · ${esc(flipLead.player)}</div></div>` : ""}
+          ${outLead ? `<div class="tile"><div class="k">Most first outs</div>
+            <div class="v small">${outLead.n} · ${esc(outLead.player)}</div></div>` : ""}
           <div class="tile"><div class="k">Last played</div><div class="v small">${fmtDate(matches[0].date)}</div></div>
         </div>
 
@@ -1334,7 +1377,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
           <span class="cup">${esc(game.emoji || "🎲")}</span>
           <div>
             <div class="who">${esc(game.name)} is underway</div>
-            <div class="why">${game.mode === "flip7" ? `A round that finishes at ${flip7Target(game)}+ sets the standings` : "Log a finished match to set the standings"}</div>
+            <div class="why">${game.mode === "flip7" ? `A round that finishes at ${flip7Target(game)}+ sets the standings` : game.mode === "crowns" ? `Finish all ${CROWNS_ROUNDS} rounds to set the standings` : "Log a finished match to set the standings"}</div>
           </div>
         </div>`;
 
@@ -1381,7 +1424,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       const n = counts[pidx.get(player)];
       return ` <span class="pbadge${n >= game.phases ? " done" : ""}">P${n}</span>`;
     };
-    const flipDone = game.mode === "flip7" && flip7Complete(m, game);
+    const finished = isFinished(m, game);
     const roundsBtn = m.rounds
       ? `<button class="exp" data-exp="${m.id}">▸ ${m.rounds.length} round${m.rounds.length === 1 ? "" : "s"}</button>`
       : "";
@@ -1403,6 +1446,21 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         </div>
         <label class="bmatrix-label">Contracts declared</label>
         ${barbuMatrixHTML(m.players, m.barbu)}
+      </div>` : m.crowns ? `
+      <div class="round-detail" data-detail="${m.id}" hidden>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th class="rn">Rnd</th><th>Cards</th>${m.players.map((p) => `<th>${esc(p)}</th>`).join("")}<th>Round</th><th>Dealer</th><th>First out</th></tr></thead>
+            <tbody>
+              ${m.rounds.map((r, ri) => `
+                <tr><td class="rn">${ri + 1}</td><td class="cwild">${crownsCardsLabel(ri)}</td>${m.players.map((_, pi) => `<td>${fmtScore(r[pi])}</td>`).join("")}<td>${fmtScore(r.reduce((s, v) => s + v, 0))}</td><td>${esc(m.players[(m.crowns.dealer + ri) % m.players.length])}</td><td>${esc(m.players[m.crowns.out[ri]] ?? "—")}</td></tr>`).join("")}
+              <tr class="totals"><td class="rn">Σ</td><td></td>${entries.map((en) => `
+                <td class="${winners.has(en.player) ? "win" : ""}">${fmtScore(en.score)}</td>`).join("")}<td colspan="3"></td></tr>
+              <tr class="totals"><td class="rn">Pos</td><td></td>${crownsPositions(entries.map((en) => en.score)).map((n) => `<td>${n}</td>`).join("")}<td colspan="3"></td></tr>
+              <tr class="totals"><td class="rn">Avg</td><td></td>${entries.map((en) => `<td>${(en.score / m.rounds.length).toFixed(1)}</td>`).join("")}<td colspan="3"></td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>` : m.rounds ? `
       <div class="round-detail" data-detail="${m.id}" hidden>
         <div class="table-wrap">
@@ -1431,7 +1489,8 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         ${roundsBtn}
         <button class="icon-btn" data-edit="${m.id}" title="Edit match">✎</button>
         <button class="icon-btn del" data-del="${m.id}" title="Delete match">✕</button>
-        ${game.mode === "flip7" && m.rounds && !flipDone ? `<span class="note">In progress · nobody at ${flip7Target(game)} yet</span>` : ""}
+        ${game.mode === "flip7" && m.rounds && !finished ? `<span class="note">In progress · nobody at ${flip7Target(game)} yet</span>` : ""}
+        ${m.crowns && !finished ? `<span class="note">In progress · ${m.rounds.length} of ${CROWNS_ROUNDS} rounds played</span>` : ""}
         ${m.note ? `<span class="note">“${esc(m.note)}”</span>` : ""}
         ${detail}
       </div>`;
@@ -1510,9 +1569,10 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   const entryRows = $("#entryRows");
   const MAX_PLAYERS = 12;
   const FLIP7_MAX_PLAYERS = 18;
+  const CROWNS_MAX_PLAYERS = 7;
   let editingId = null;
 
-  const padMaxPlayers = () => (pad.mode === "flip7" ? FLIP7_MAX_PLAYERS : MAX_PLAYERS);
+  const padMaxPlayers = () => (pad.mode === "flip7" ? FLIP7_MAX_PLAYERS : pad.mode === "crowns" ? CROWNS_MAX_PLAYERS : MAX_PLAYERS);
   const padMinPlayers = () => (pad.mode === "flip7" ? 3 : 2);
 
   const syncAddPlayerBtns = () => {
@@ -1543,7 +1603,9 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   const padTable = $("#padTable");
 
   function renderPad() {
+    padTable.classList.toggle("crowns", pad.mode === "crowns");
     if (pad.mode === "barbu") { renderBarbuPad(); return; }
+    if (pad.mode === "crowns") { renderCrownsPad(); return; }
     const game = gameById($("#matchGame").value);
     const phases = !!(game && game.phases);
     const flip7 = pad.mode === "flip7";
@@ -1576,6 +1638,7 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
   }
 
   function updatePadTotals() {
+    if (pad.mode === "crowns") { updateCrownsTotals(); return; }
     const game = gameById($("#matchGame").value);
     pad.players.forEach((_, pi) => {
       const total = pad.rounds.reduce((s, r) => s + (Number(r[pi]) || 0), 0);
@@ -1655,8 +1718,99 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     renderStandings();
   }
 
+  // ---- Five Crowns score pad: eleven fixed rounds, rotating dealer, first out ----
+  const padName = (i) => pad.players[i].trim() || `Player ${i + 1}`;
+  const isBlank = (v) => String(v ?? "").trim() === "";
+  // columns in play: named or scored (all of them until someone is entered)
+  const crownsSeats = () => {
+    const used = pad.players.map((_, i) => i)
+      .filter((i) => !isBlank(pad.players[i]) || pad.rounds.some((r) => !isBlank(r[i])));
+    return used.length ? used : pad.players.map((_, i) => i);
+  };
+  // seat of the first dealer; an empty column passes the deal to the next player
+  const crownsFirstSeat = (seats) => Math.max(0, seats.findIndex((i) => i >= pad.dealer));
+  const crownsDealer = (ri) => {
+    const seats = crownsSeats();
+    return seats[(crownsFirstSeat(seats) + ri) % seats.length];
+  };
+
+  function renderCrownsPad() {
+    const playerOpts = (sel) => pad.players.map((_, i) =>
+      `<option value="${i}" data-popt="${i}" ${sel === i ? "selected" : ""}>${esc(padName(i))}</option>`).join("");
+    padTable.innerHTML = `
+      <thead><tr>
+        <th class="corner">Rnd</th><th class="corner">Cards</th>
+        ${pad.players.map((p, i) => `
+          <th class="pcol"><span class="colhead">
+            <input type="text" placeholder="Player ${i + 1}" list="playerList" data-p="${i}" value="${esc(p)}">
+            ${pad.players.length > padMinPlayers() ? `<button type="button" class="rm-col" data-rmcol="${i}" title="Remove player">✕</button>` : ""}
+          </span></th>`).join("")}
+        <th class="corner">Round</th><th class="scol">Dealer</th><th class="scol">First out</th>
+      </tr></thead>
+      <tbody>
+        ${pad.rounds.map((r, ri) => `
+          <tr>
+            <td class="rn">${ri + 1}</td>
+            <td class="cwild" title="${crownsWild(ri)}s are wild">${crownsCardsLabel(ri)}</td>
+            ${pad.players.map((_, pi) => `<td><input type="number" min="0" step="1" inputmode="numeric" data-r="${ri}" data-c="${pi}" value="${esc(r[pi] ?? "")}"></td>`).join("")}
+            <td class="bsum" style="min-width: 0" data-csum="${ri}"></td>
+            ${ri === 0
+              ? `<td><select data-cfirst title="Who deals first?">${playerOpts(crownsDealer(0))}</select></td>`
+              : `<td class="cdeal" data-cdeal="${ri}"></td>`}
+            <td><select data-cout="${ri}" title="Who went out first?"><option value="">—</option>${playerOpts(pad.out[ri])}</select></td>
+          </tr>`).join("")}
+      </tbody>
+      <tfoot>
+        <tr><td class="sig">Σ</td><td></td>${pad.players.map((_, pi) => `<td data-tot="${pi}">0</td>`).join("")}<td colspan="3"></td></tr>
+        <tr class="sub"><td class="sig">Pos</td><td></td>${pad.players.map((_, pi) => `<td data-pos="${pi}"></td>`).join("")}<td colspan="3"></td></tr>
+        <tr class="sub"><td class="sig">Avg</td><td></td>${pad.players.map((_, pi) => `<td data-avg="${pi}"></td>`).join("")}<td colspan="3"></td></tr>
+      </tfoot>`;
+    syncAddPlayerBtns();
+    updateCrownsTotals();
+  }
+
+  function updateCrownsTotals() {
+    const seats = crownsSeats();
+    const started = pad.rounds.some((r) => r.some((v) => !isBlank(v)));
+    const totals = pad.players.map((_, pi) => pad.rounds.reduce((s, r) => s + (Number(r[pi]) || 0), 0));
+    const positions = crownsPositions(seats.map((i) => totals[i]));
+    const last = Math.max(...positions);
+    pad.players.forEach((_, pi) => {
+      const pos = started ? positions[seats.indexOf(pi)] : undefined;
+      const played = pad.rounds.filter((r) => !isBlank(r[pi])).length;
+      padTable.querySelector(`[data-tot="${pi}"]`).textContent = fmtScore(totals[pi]);
+      const posCell = padTable.querySelector(`[data-pos="${pi}"]`);
+      posCell.textContent = pos ?? "—";
+      posCell.className = pos === 1 ? "lead" : pos === last ? "last" : "";
+      padTable.querySelector(`[data-avg="${pi}"]`).textContent = played ? (totals[pi] / played).toFixed(1) : "—";
+    });
+    pad.rounds.forEach((r, ri) => {
+      padTable.querySelector(`[data-csum="${ri}"]`).textContent =
+        r.every(isBlank) ? "—" : fmtScore(r.reduce((s, v) => s + (Number(v) || 0), 0));
+      const cell = padTable.querySelector(`[data-cdeal="${ri}"]`);
+      if (cell) cell.textContent = padName(crownsDealer(ri));
+    });
+    padTable.querySelector("[data-cfirst]").value = String(crownsDealer(0));
+    // the label tracks the round being played, so nobody has to hunt for the dealer
+    const cur = pad.rounds.findIndex((r) => seats.some((i) => isBlank(r[i])));
+    $("#padLabel").textContent = cur === -1
+      ? `All ${CROWNS_ROUNDS} rounds played`
+      : `Round ${cur + 1} of ${CROWNS_ROUNDS} · ${crownsCards(cur)} cards, ${crownsWild(cur)}s wild · ${padName(crownsDealer(cur))} deals`;
+    renderStandings();
+  }
+
   padTable.addEventListener("change", (e) => {
     const t = e.target;
+    if (t.dataset.cfirst !== undefined) { pad.dealer = Number(t.value); updateCrownsTotals(); }
+    if (t.dataset.cout !== undefined) {
+      const ri = Number(t.dataset.cout);
+      pad.out[ri] = t.value === "" ? null : Number(t.value);
+      if (pad.out[ri] !== null && isBlank(pad.rounds[ri][pad.out[ri]])) { // going out scores 0
+        pad.rounds[ri][pad.out[ri]] = "0";
+        padTable.querySelector(`[data-r="${ri}"][data-c="${pad.out[ri]}"]`).value = "0";
+      }
+      updateCrownsTotals();
+    }
     if (t.dataset.bdealer !== undefined) pad.brounds[Number(t.dataset.bdealer)].dealer = Number(t.value);
     if (t.dataset.bdeclarer !== undefined) {
       pad.brounds[Number(t.dataset.bdeclarer)].declarer = Number(t.value);
@@ -1713,9 +1867,10 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     if (t.dataset.p !== undefined) {
       const i = Number(t.dataset.p);
       pad.players[i] = t.value;
-      if (pad.mode === "barbu") // keep dealer/declarer dropdown labels in sync without re-rendering
+      if (pad.mode === "barbu" || pad.mode === "crowns") // keep dropdown labels in sync without re-rendering
         padTable.querySelectorAll(`option[data-popt="${i}"]`).forEach((o) => { o.textContent = t.value.trim() || `Player ${i + 1}`; });
-      renderStandings();
+      if (pad.mode === "crowns") updateCrownsTotals();
+      else renderStandings();
     }
     if (t.dataset.r !== undefined) {
       pad.rounds[Number(t.dataset.r)][Number(t.dataset.c)] = t.value;
@@ -1737,6 +1892,11 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
       pad.players.splice(i, 1);
       pad.rounds.forEach((r) => r.splice(i, 1));
       pad.phased.forEach((r) => r.splice(i, 1));
+      if (pad.mode === "crowns") {
+        pad.out = pad.out.map((o) => (o === i ? null : o > i ? o - 1 : o));
+        if (pad.dealer > i) pad.dealer--;
+        else if (pad.dealer >= pad.players.length) pad.dealer = 0;
+      }
       renderPad();
       return;
     }
@@ -1780,14 +1940,18 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
     $("#singleEntry").hidden = usesPad;
     $("#padEntry").hidden = !usesPad;
     $("#addPlayerBtn").style.display = game.mode === "barbu" ? "none" : ""; // Barbu is fixed at 4
-    $("#padLabel").textContent = game.mode === "flip7"
-      ? `Score pad — one row per round, first to ${flip7Target(game)}`
-      : "Score pad — one row per round";
+    $("#addRoundBtn").style.display = game.mode === "crowns" ? "none" : ""; // always eleven rounds
+    if (game.mode !== "crowns") // Five Crowns keeps its own live label
+      $("#padLabel").textContent = game.mode === "flip7"
+        ? `Score pad — one row per round, first to ${flip7Target(game)}`
+        : "Score pad — one row per round";
     const hint = $("#padHint");
     const calc = $("#flipCalc");
     calc.hidden = game.mode !== "flip7";
-    hint.hidden = game.mode !== "flip7";
-    hint.textContent = "Add number cards, then ×2, then +2 to +10, then +15 for Flip 7. A bust scores 0. Tick 7 when someone flipped seven unique numbers. Highest total at 200+ wins; a tie plays another round.";
+    hint.hidden = game.mode !== "flip7" && game.mode !== "crowns";
+    hint.textContent = game.mode === "crowns"
+      ? "Score the cards left in your hand: 3–10 face value, J 11, Q 12, K 13, the round's wild 20, Joker 50. Going out scores 0. Lowest total after 11 rounds wins. Enter players in seating order; the deal moves one column each round."
+      : "Add number cards, then ×2, then +2 to +10, then +15 for Flip 7. A bust scores 0. Tick 7 when someone flipped seven unique numbers. Highest total at 200+ wins; a tie plays another round.";
     if (game.mode === "flip7") updateFlipCalc();
   }
 
@@ -1821,6 +1985,18 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         const players = recent ? [...recent.players] : ["", "", "", ""];
         pad = { mode: "barbu", players, brounds: [{ dealer: 0, declarer: 0, contract: "", scores: ["", "", "", ""] }] };
       }
+      renderPad();
+    } else if (game.mode === "crowns") {
+      const recent = match || matchesFor(game.id).find((m) => m.crowns);
+      const players = recent ? [...recent.players] : ["", "", "", ""];
+      pad = {
+        mode: "crowns",
+        players,
+        rounds: Array.from({ length: CROWNS_ROUNDS }, (_, ri) => players.map((_, pi) => match?.rounds[ri]?.[pi] ?? "")),
+        phased: [],
+        dealer: match ? match.crowns.dealer : 0,
+        out: Array.from({ length: CROWNS_ROUNDS }, (_, ri) => match?.crowns.out[ri] ?? null),
+      };
       renderPad();
     } else if (game.mode === "rounds" || game.mode === "flip7") {
       const mode = game.mode === "flip7" ? "flip7" : "rounds";
@@ -1921,6 +2097,38 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         rounds: pad.brounds.map((r) => r.scores.map(Number)),
         barbu: pad.brounds.map((r) => ({ dealer: r.dealer, declarer: r.declarer, contract: r.contract })),
       };
+    } else if (game.mode === "crowns") {
+      const seats = crownsSeats(); // ignores unused columns
+      const players = seats.map((i) => pad.players[i].trim());
+      if (players.some((p) => !p)) return fail(e, "Every column needs a player name.");
+      const seen = new Set();
+      for (const p of players) {
+        if (seen.has(p.toLowerCase())) return fail(e, `"${p}" appears twice.`);
+        seen.add(p.toLowerCase());
+      }
+      if (players.length < 2) return fail(e, "Add at least two players.");
+      let played = CROWNS_ROUNDS; // rounds after the last one with a score haven't been played
+      while (played > 0 && seats.every((i) => isBlank(pad.rounds[played - 1][i]))) played--;
+      if (played < 1) return fail(e, "Score at least one round.");
+      const rounds = [], out = [], mismatches = [];
+      for (let ri = 0; ri < played; ri++) {
+        const row = seats.map((i) => (isBlank(pad.rounds[ri][i]) ? NaN : Number(pad.rounds[ri][i])));
+        if (row.some((n) => isNaN(n))) return fail(e, `Round ${ri + 1}: every player needs a numeric score.`);
+        if (row.some((n) => n < 0 || !Number.isInteger(n))) return fail(e, `Round ${ri + 1}: Five Crowns scores are whole numbers from 0 up.`);
+        const o = seats.indexOf(pad.out[ri]);
+        if (o !== -1 && row[o] !== 0) mismatches.push(`Round ${ri + 1}: ${players[o]} went out first but scored ${row[o]}, expected 0.`);
+        rounds.push(row);
+        out.push(o === -1 ? null : o);
+      }
+      if (mismatches.length && !confirm(`Score check failed:\n\n${mismatches.join("\n")}\n\nSave anyway?`)) {
+        e.preventDefault();
+        return;
+      }
+      if (played < CROWNS_ROUNDS && !confirm(`${played} of ${CROWNS_ROUNDS} rounds played. Save this as an in-progress game?`)) {
+        e.preventDefault();
+        return;
+      }
+      matchData = { gameId: game.id, players, rounds, crowns: { dealer: crownsFirstSeat(seats), out } };
     } else if (game.mode === "rounds" || game.mode === "flip7") {
       // ignore columns that are completely unused (no name, no scores)
       const keep = pad.players.map((p, i) =>
@@ -2080,6 +2288,12 @@ var qrcode=function(){var t=function(t,r){var e=t,n=g[r],o=null,i=0,a=null,u=[],
         } else {
           $("#addRoundBtn").click();
         }
+        return;
+      }
+      if (pad.mode === "crowns") { // rounds are fixed, so jump to the next empty score
+        const seats = crownsSeats();
+        const ri = pad.rounds.findIndex((r) => seats.some((i) => isBlank(r[i])));
+        if (ri !== -1) padTable.querySelector(`[data-r="${ri}"][data-c="${seats.find((i) => isBlank(pad.rounds[ri][i]))}"]`).focus();
         return;
       }
       const last = pad.rounds[pad.rounds.length - 1];
